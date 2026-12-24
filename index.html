@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desk Pet Controller</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+    }
+    .app { width: 100%; max-width: 480px; display: grid; gap: 14px; }
+    .card {
+      background: var(--card);
+      border-radius: 14px;
+      padding: 14px;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    h1 { margin: 0 0 4px; font-size: 1.25rem; }
+    h2 { margin: 0 0 10px; font-size: 1rem; color: var(--accent); }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input, button {
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.14);
+      padding: 10px 12px;
+      font-size: 0.95rem;
+    }
+    input {
+      flex: 1;
+      min-width: 140px;
+      background: #0b1220;
+      color: var(--text);
+    }
+    button {
+      background: var(--accent);
+      color: #06121f;
+      font-weight: 700;
+      cursor: pointer;
+      border: none;
+    }
+    button.secondary {
+      background: #334155;
+      color: var(--text);
+    }
+    video, canvas {
+      width: 100%;
+      border-radius: 10px;
+      background: #000;
+      max-height: 240px;
+      object-fit: cover;
+    }
+    .status { font-size: 0.85rem; margin-top: 8px; color: var(--ok); white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <h1>Desk Pet Remote</h1>
+      <div class="muted">Pushes OLED overlays to <code>/pet</code> on Firebase RTDB</div>
+      <div class="row" style="margin-top:10px;">
+        <input id="geminiKey" type="password" placeholder="Gemini API Key (for Voice & RPS)" />
+        <button class="secondary" onclick="saveKey()">Save</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Manual OLED Test</h2>
+      <div class="row">
+        <input id="line1" placeholder="Line 1 (e.g. 26C)" />
+        <input id="line2" placeholder="Line 2 (e.g. Sunny)" />
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button onclick="sendPet('weather', line1.value || '26C', line2.value || 'Sunny')">Send Weather</button>
+        <button class="secondary" onclick="sendPet('text', line1.value || 'Hello!', line2.value || 'From Phone')">Send Text</button>
+        <button class="secondary" onclick="clearPet()">Clear</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Live Weather</h2>
+      <div class="row">
+        <button onclick="syncWeather()">Sync Local Weather</button>
+      </div>
+      <div id="weatherStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Voice Ask (Gemini)</h2>
+      <div class="row">
+        <button onclick="startVoice()">Mic Ask</button>
+        <input id="voicePrompt" placeholder="Or type a question..." />
+        <button class="secondary" onclick="askGemini(voicePrompt.value)">Ask</button>
+      </div>
+      <div id="voiceStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Camera Rock-Paper-Scissors</h2>
+      <video id="cam" autoplay playsinline muted></video>
+      <canvas id="snap" style="display:none;"></canvas>
+      <div class="row" style="margin-top:8px;">
+        <button class="secondary" onclick="startCamera()">Start Camera</button>
+        <button onclick="playRPS()">Play RPS</button>
+      </div>
+      <div id="rpsStatus" class="status"></div>
+    </div>
+  </div>
+
+  <script>
+    const FIREBASE_URL = "https://desk-pet-f3440-default-rtdb.firebaseio.com";
+    const DEFAULT_GEMINI_KEY = "";
+    const DEFAULT_LAT = 23.8103; // Mirpur / Dhaka
+    const DEFAULT_LON = 90.4125;
+
+    const keyInput = document.getElementById("geminiKey");
+    keyInput.value = localStorage.getItem("GEMINI_API_KEY") || DEFAULT_GEMINI_KEY;
+
+    function saveKey() {
+      localStorage.setItem("GEMINI_API_KEY", keyInput.value.trim());
+      alert("Saved Gemini API key locally in this browser.");
+    }
+
+    function getKey() {
+      const k = (keyInput.value || localStorage.getItem("GEMINI_API_KEY") || DEFAULT_GEMINI_KEY || "").trim();
+      if (!k) alert("Enter your Gemini API key first.");
+      return k;
+    }
+
+    async function sendPet(mode, line1, line2) {
+      await fetch(`${FIREBASE_URL}/pet.json`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, line1: String(line1).slice(0, 16), line2: String(line2).slice(0, 22), clear: "0" })
+      });
+    }
+
+    async function clearPet() {
+      await fetch(`${FIREBASE_URL}/pet.json`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clear: "1" })
+      });
+    }
+
+    async function syncWeather() {
+      const status = document.getElementById("weatherStatus");
+      status.textContent = "Fetching weather...";
+      let lat = DEFAULT_LAT, lon = DEFAULT_LON;
+
+      if (navigator.geolocation) {
+        await new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => { lat = pos.coords.latitude; lon = pos.coords.longitude; resolve(); },
+            () => resolve(),
+            { timeout: 4000 }
+          );
+        });
+      }
+
+      const res = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code`
+      );
+      const data = await res.json();
+      const temp = `${Math.round(data.current.temperature_2m)}C`;
+      const cond = `Code ${data.current.weather_code}`;
+      await sendPet("weather", temp, cond);
+      status.textContent = `Sent: ${temp} (${cond})`;
+    }
+
+    function startVoice() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const status = document.getElementById("voiceStatus");
+      if (!SR) {
+        status.textContent = "SpeechRecognition not supported here; type your prompt.";
+        return;
+      }
+      const rec = new SR();
+      rec.lang = "en-US";
+      status.textContent = "Listening...";
+      rec.onresult = (e) => {
+        const text = e.results[0][0].transcript;
+        document.getElementById("voicePrompt").value = text;
+        askGemini(text);
+      };
+      rec.onerror = (e) => { status.textContent = `Mic error: ${e.error}`; };
+      rec.start();
+    }
+
+    async function askGemini(prompt) {
+      const key = getKey();
+      if (!key || !prompt) return;
+      const status = document.getElementById("voiceStatus");
+      status.textContent = "Asking Gemini...";
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{
+              parts: [{
+                text: `Answer concisely for a tiny 128x64 OLED desk pet. Return JSON only: {"line1":"short","line2":"short"}. Question: ${prompt}`
+              }]
+            }]
+          })
+        }
+      );
+      const data = await res.json();
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const clean = raw.replace(/```json|```/g, "").trim();
+      let parsed = { line1: "Gemini", line2: clean.slice(0, 22) || "OK" };
+      try { parsed = JSON.parse(clean); } catch (_) {}
+
+      await sendPet("text", parsed.line1 || "Pet", parsed.line2 || "");
+      status.textContent = `${parsed.line1} / ${parsed.line2}`;
+    }
+
+    async function startCamera() {
+      const video = document.getElementById("cam");
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false
+      });
+      video.srcObject = stream;
+    }
+
+    async function playRPS() {
+      const key = getKey();
+      const video = document.getElementById("cam");
+      const canvas = document.getElementById("snap");
+      const status = document.getElementById("rpsStatus");
+      if (!key || !video.srcObject) {
+        alert("Start the camera and enter your Gemini API key first.");
+        return;
+      }
+
+      canvas.width = video.videoWidth || 320;
+      canvas.height = video.videoHeight || 240;
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      const base64 = canvas.toDataURL("image/jpeg", 0.7).split(",")[1];
+
+      const choices = ["ROCK", "PAPER", "SCISSORS"];
+      const petMove = choices[Math.floor(Math.random() * choices.length)];
+      status.textContent = `Pet chose ${petMove}... judging your hand`;
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: `Identify the hand sign in this image as ROCK, PAPER, or SCISSORS. Compare against my move ${petMove}. Reply with ONE short outcome word: WIN, LOSE, or TIE.` },
+                { inlineData: { mimeType: "image/jpeg", data: base64 } }
+              ]
+            }]
+          })
+        }
+      );
+      const data = await res.json();
+      const reply = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "TIE").trim().toUpperCase();
+      await sendPet("rps", petMove, reply.slice(0, 20));
+      status.textContent = `Pet: ${petMove} | Result: ${reply}`;
+    }
+  </script>
+</body>
+</html>
